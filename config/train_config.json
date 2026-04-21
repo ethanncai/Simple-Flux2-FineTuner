@@ -1,0 +1,32 @@
+{
+  "dataset_root": "/home/junzhicai/datasets/dataset-oneshot",
+  "base_checkpoint": null,
+  "image_extensions": [".jpg", ".jpeg", ".png", ".webp", ".JPG", ".JPEG", ".PNG", ".WEBP"],
+  "output_dir": "runs/flux2_klein4b_ft",
+  "image_size": 512,
+  "max_text_len": 512,
+  "per_device_train_batch_size": 1,
+  "gradient_accumulation_steps": 4,
+  "num_train_epochs": 10,
+  "max_steps": null,
+  "learning_rate": 5e-5,
+  "weight_decay": 0.01,
+  "warmup_steps": 5,
+  "max_grad_norm": 1.0,
+  "seed": 42,
+  "save_steps": 500,
+  "guidance_value": 1.0,
+  "activation_checkpointing": true,
+  "num_workers": 0,
+  "dataloader_pin_memory": false,
+  "save_deepspeed_checkpoint": false,
+  "log_every_step": true,
+  "lora": {
+    "enabled": true,
+    "r": 256,
+    "lora_alpha": 512,
+    "lora_dropout": 0.0,
+    "target_modules": ["qkv", "proj", "linear1", "linear2"],
+    "bias": "none"
+  }
+}

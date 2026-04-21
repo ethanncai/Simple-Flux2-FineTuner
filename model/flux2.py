@@ -5,6 +5,7 @@ import torch
 from einops import rearrange
 from torch import Tensor, nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 @dataclass
@@ -83,6 +84,19 @@ class Flux2(nn.Module):
             self.hidden_size,
             self.out_channels,
         )
+        self.activation_checkpointing = False
+
+    def set_activation_checkpointing(self, enabled: bool) -> None:
+        self.activation_checkpointing = enabled
+
+    def _time_mlp_dtype(self) -> torch.dtype:
+        return self.time_in.in_layer.weight.dtype
+
+    def _embed_timestep(self, t: Tensor) -> Tensor:
+        return timestep_embedding(t, 256).to(dtype=self._time_mlp_dtype())
+
+    def _use_activation_checkpointing(self) -> bool:
+        return self.activation_checkpointing and self.training and torch.is_grad_enabled()
 
     def forward(
         self,
@@ -95,10 +109,10 @@ class Flux2(nn.Module):
     ):
         num_txt_tokens = ctx.shape[1]
 
-        timestep_emb = timestep_embedding(timesteps, 256)
+        timestep_emb = self._embed_timestep(timesteps)
         vec = self.time_in(timestep_emb)
         if self.use_guidance_embed:
-            guidance_emb = timestep_embedding(guidance, 256)
+            guidance_emb = self._embed_timestep(guidance)
             vec = vec + self.guidance_in(guidance_emb)
 
         double_block_mod_img = self.double_stream_modulation_img(vec)
@@ -112,27 +126,52 @@ class Flux2(nn.Module):
         pe_ctx = self.pe_embedder(ctx_ids)
 
         for block in self.double_blocks:
-            img, txt, _ = block.forward_kv_extract(
-                img,
-                txt,
-                pe_x,
-                pe_ctx,
-                double_block_mod_img,
-                double_block_mod_txt,
-                num_ref_tokens=0,
-            )
+            if self._use_activation_checkpointing():
+                img, txt = checkpoint(
+                    lambda img_in, txt_in, block=block: block.forward_no_cache(
+                        img_in,
+                        txt_in,
+                        pe_x,
+                        pe_ctx,
+                        double_block_mod_img,
+                        double_block_mod_txt,
+                    ),
+                    img,
+                    txt,
+                    use_reentrant=False,
+                )
+            else:
+                img, txt = block.forward_no_cache(
+                    img,
+                    txt,
+                    pe_x,
+                    pe_ctx,
+                    double_block_mod_img,
+                    double_block_mod_txt,
+                )
 
         img = torch.cat((txt, img), dim=1)
         pe = torch.cat((pe_ctx, pe_x), dim=2)
 
         for block in self.single_blocks:
-            img, _ = block.forward_kv_extract(
-                img,
-                pe,
-                single_block_mod,
-                num_txt_tokens,
-                num_ref_tokens=0,
-            )
+            if self._use_activation_checkpointing():
+                img = checkpoint(
+                    lambda img_in, block=block: block.forward_no_cache(
+                        img_in,
+                        pe,
+                        single_block_mod,
+                        num_txt_tokens,
+                    ),
+                    img,
+                    use_reentrant=False,
+                )
+            else:
+                img = block.forward_no_cache(
+                    img,
+                    pe,
+                    single_block_mod,
+                    num_txt_tokens,
+                )
 
         img = img[:, num_txt_tokens:, ...]
 
@@ -165,12 +204,12 @@ class Flux2(nn.Module):
         x_ids = torch.cat([x_seq_concat_ids, x_ids], dim=1)
 
         # Timestep embeddings
-        timestep_emb = timestep_embedding(timesteps, 256)
+        timestep_emb = self._embed_timestep(timesteps)
         vec = self.time_in(timestep_emb)
-        ref_vec = self.time_in(timestep_embedding(torch.full_like(timesteps, ref_fixed_timestep), 256))
+        ref_vec = self.time_in(self._embed_timestep(torch.full_like(timesteps, ref_fixed_timestep)))
 
         if self.use_guidance_embed:
-            guidance_emb = timestep_embedding(guidance, 256)
+            guidance_emb = self._embed_timestep(guidance)
             vec = vec + self.guidance_in(guidance_emb)
             ref_vec = ref_vec + self.guidance_in(guidance_emb)
 
@@ -455,6 +494,18 @@ class SingleStreamBlock(nn.Module):
         output = self.linear2(torch.cat((attn, self.mlp_act(mlp)), 2))
         return x + mod_gate * output
 
+    def forward_no_cache(
+        self,
+        x: Tensor,
+        pe: Tensor,
+        mod: tuple[Tensor, Tensor, Tensor],
+        num_txt_tokens: int,
+    ) -> Tensor:
+        q, k, v, mlp, mod_gate = self._qkv(x, mod)
+        q, k = apply_rope(q, k, pe)
+        attn = causal_attn_fn(q, k, v, num_txt_tokens, num_ref_tokens=0)
+        return self._out(x, attn, mlp, mod_gate)
+
     def forward_kv_extract(
         self,
         x: Tensor,
@@ -605,6 +656,21 @@ class DoubleStreamBlock(nn.Module):
             (1 + txt_mod2_scale) * (self.txt_norm2(txt)) + txt_mod2_shift
         )
         return img, txt
+
+    def forward_no_cache(
+        self,
+        img: Tensor,
+        txt: Tensor,
+        pe: Tensor,
+        pe_ctx: Tensor,
+        mod_img: tuple[Tensor, Tensor],
+        mod_txt: tuple[Tensor, Tensor],
+    ) -> tuple[Tensor, Tensor]:
+        q, k, v, pe_full, num_txt_tokens, mods = self._prepare_qkv(img, txt, pe, pe_ctx, mod_img, mod_txt)
+        q, k = apply_rope(q, k, pe_full)
+        attn = causal_attn_fn(q, k, v, num_txt_tokens, num_ref_tokens=0)
+        txt_attn, img_attn = attn[:, :num_txt_tokens], attn[:, num_txt_tokens:]
+        return self._apply_residuals(img, txt, img_attn, txt_attn, mods)
 
     def forward_kv_extract(
         self,

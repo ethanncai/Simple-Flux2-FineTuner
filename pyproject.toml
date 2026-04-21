@@ -10,7 +10,10 @@ dependencies = [
   "transformers==4.56.1",
   "safetensors==0.4.5",
   "accelerate==1.12.0",
+  "peft>=0.13.0,<0.17.0",
   "huggingface_hub>=0.26.0",
+  "deepspeed==0.16.9",
+  "tqdm>=4.66.0",
 ]
 
 [project.optional-dependencies]
@@ -21,6 +24,11 @@ dev = [
 [build-system]
 requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
+
+# Repo root is a flat layout with data dirs (runs, output, models symlink, etc.).
+# Without this, setuptools auto-discovery treats too many folders as packages and fails.
+[tool.setuptools]
+packages = ["model", "vae", "utils", "utils.training", "text_encoder"]
 
 [tool.ruff]
 line-length = 100

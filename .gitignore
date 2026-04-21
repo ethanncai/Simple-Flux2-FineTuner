@@ -32,6 +32,9 @@ htmlcov/
 # Generated images from inference.py
 output/
 
+# Training runs (precache shards, checkpoints)
+runs/
+
 # Local secrets / overrides
 .env
 .env.local

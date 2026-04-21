@@ -89,15 +89,28 @@ def main() -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        default=_REPO_ROOT / "config.json",
-        help="Path to JSON config for non-prompt options (default: ./config.json)",
+        default=_REPO_ROOT / "config" / "inference.json",
+        help="Path to JSON config for non-prompt options (default: config/inference.json)",
     )
     parser.add_argument(
         "--cpu-offloading",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Load flow on CPU and only move to GPU for denoise (lower VRAM). "
-        "Default: value from config.json (cpu_offloading).",
+        "Default: value from inference config (cpu_offloading).",
+    )
+    parser.add_argument(
+        "--flow-checkpoint",
+        type=str,
+        default=None,
+        help="Path to finetuned flow .safetensors (overrides KLEIN_4B_FINETUNED_PATH / base weights)",
+    )
+    parser.add_argument(
+        "--lora-checkpoint",
+        type=str,
+        default=None,
+        help="Directory with PEFT LoRA adapter (adapter_config.json + adapter_model.safetensors); "
+        "overrides inference config lora_checkpoint",
     )
     args = parser.parse_args()
 
@@ -119,6 +132,16 @@ def main() -> None:
         cpu_offloading = bool(cfg.get("cpu_offloading", True))
     debug_mode = bool(cfg.get("debug_mode", False))
 
+    lora_checkpoint = args.lora_checkpoint
+    if lora_checkpoint is None:
+        cfg_lora = cfg.get("lora_checkpoint")
+        if cfg_lora:
+            lora_checkpoint = str(Path(cfg_lora).expanduser())
+    if lora_checkpoint is not None and not str(lora_checkpoint).strip():
+        lora_checkpoint = None
+    if lora_checkpoint is not None:
+        lora_checkpoint = str(Path(lora_checkpoint).expanduser().resolve())
+
     if num_steps != REQUIRED_NUM_STEPS or guidance != REQUIRED_GUIDANCE:
         print(
             f"Note: Klein 4B distilled expects num_steps={REQUIRED_NUM_STEPS} "
@@ -130,7 +153,12 @@ def main() -> None:
 
     torch_device = torch.device("cuda")
     text_encoder = load_text_encoder(device=torch_device)
-    model = load_flow_model(debug_mode=debug_mode, device="cpu" if cpu_offloading else torch_device)
+    model = load_flow_model(
+        debug_mode=debug_mode,
+        device="cpu" if cpu_offloading else torch_device,
+        checkpoint_path=args.flow_checkpoint,
+        lora_path=lora_checkpoint,
+    )
     ae = load_ae(torch_device)
     model.eval()
     ae.eval()
