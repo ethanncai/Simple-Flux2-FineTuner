@@ -1,0 +1,11 @@
+{
+  "seed": null,
+  "width": 512,
+  "height": 512,
+  "num_steps": 4,
+  "guidance": 1.0,
+  "match_image_size": null,
+  "output_dir": "output",
+  "cpu_offloading": true,
+  "debug_mode": false
+}
